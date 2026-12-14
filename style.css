@@ -141,6 +141,7 @@ main {
 .btn.ghost { background: var(--accent-soft); color: var(--accent); }
 .btn.warn { background: var(--warn); }
 .btn.plain { background: transparent; color: var(--sub); border: 1px solid var(--line); }
+.btn.lucky { background: var(--card); color: var(--ng); border: 1.5px solid var(--ng); font-size: 15px; padding-top: 10px; padding-bottom: 10px; }
 .btn.block + .btn.block { margin-top: 10px; }
 
 .level {
@@ -342,3 +343,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 }
 .wk-week.on { border-color: var(--accent); background: var(--accent-soft); }
 .wk-week small { display: block; color: var(--sub); font-size: 12px; }
+.next-wrap .btn.plain { background: var(--card); }
+.topbar h1 { min-width: 0; }
+.app-version { flex: none; font-size: 11px; font-weight: 600; opacity: .8; letter-spacing: .02em; }

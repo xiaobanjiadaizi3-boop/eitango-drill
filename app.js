@@ -1,6 +1,11 @@
 (() => {
   "use strict";
 
+  // ===== バージョン =====
+  // 変更を公開するたびにここだけ上げる（画面右上に表示される）
+  // 1.0 公開 / 1.1 4択 / 1.2 毎週の英単語テスト / 1.3 まぐれ当たりボタン・バージョン表示
+  const APP_VERSION = "1.3";
+
   // ===== 設定 =====
   const UNIT_SIZE = 30;  // テスト番号がない本（熟語・ターゲット）は30問ずつ
   // 間違えた日から 1日後 → 3日後 → 7日後 に復習（前回の復習からの間隔で 1, 2, 4 日）
@@ -451,6 +456,8 @@
   // ===== 表示ユーティリティ =====
   const $app = document.getElementById("app");
   const $title = document.getElementById("title");
+  const $ver = document.getElementById("appVersion");
+  if ($ver) $ver.textContent = "v" + APP_VERSION;
   const $back = document.getElementById("backBtn");
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -848,7 +855,7 @@
     if (!s || s.answer) return;
     const picked = s.choices[idx];
     const ok = !!(picked && picked.correct);
-    s.answer = { typed: picked ? picked.text : "", ok, close: false, overridden: false };
+    s.answer = { typed: picked ? picked.text : "", ok, close: false, overridden: false, lucky: false };
     $app.querySelectorAll("[data-choice]").forEach((b, i) => {
       b.disabled = true;
       if (s.choices[i].correct) b.classList.add("ok");
@@ -869,7 +876,7 @@
   function renderFeedback() {
     const s = session;
     const { w, dir } = s.items[s.i];
-    const { typed, ok, close, overridden } = s.answer;
+    const { typed, ok, close, overridden, lucky } = s.answer;
     const before = prog(w.id, dir);
     const after = nextProgress(w.id, ok, s.kind, dir);
     const last = s.i === s.items.length - 1;
@@ -877,8 +884,9 @@
     const box = $app.querySelector("#feedback");
     box.innerHTML = `
       <div class="card feedback ${ok ? "ok" : "ng"}">
-        <div class="verdict">${ok ? "⭕ 正解！" : "❌ 不正解"}</div>
-        ${typed && !ok ? `<div class="yours">あなたの答え: <s>${esc(typed)}</s></div>` : ""}
+        <div class="verdict">${ok ? "⭕ 正解！" : lucky ? "🎲 まぐれ当たり" : "❌ 不正解"}</div>
+        ${lucky ? `<div class="yours">正解を選びましたが、わかっていなかった単語として記録します。</div>` : ""}
+        ${typed && !ok && !lucky ? `<div class="yours">あなたの答え: <s>${esc(typed)}</s></div>` : ""}
         ${overridden ? `<div class="yours">（正解にしました）</div>` : ""}
         ${ok && close && !overridden ? `<div class="yours">あなたの答え「${esc(typed)}」は意味が近いので正解にしました。</div>` : ""}
         ${entryHtml(w)}
@@ -886,6 +894,8 @@
         ${!ok && typed && s.style !== "choice" ? `<button class="link-btn override" id="override">合っていたので正解にする</button>` : ""}
       </div>
       <div class="next-wrap">
+        ${s.style === "choice" && ok ? `<button class="btn block lucky" id="luckyBtn">🎲 まぐれだった（わかってなかった）</button>` : ""}
+        ${lucky ? `<button class="btn block plain" id="unluckyBtn">取り消す（ちゃんとわかっていた）</button>` : ""}
         <button class="btn block" id="nextBtn">${last ? "結果を見る" : "次へ"}</button>
       </div>`;
 
@@ -896,6 +906,11 @@
       input.classList.remove("ng"); input.classList.add("ok");
       renderFeedback();
     };
+    // 4択で当てずっぽうに当たったときは「わかっていない」扱いにできる（取り消しもできる）
+    const lk = box.querySelector("#luckyBtn");
+    if (lk) lk.onclick = () => { s.answer.ok = false; s.answer.lucky = true; renderFeedback(); };
+    const ul = box.querySelector("#unluckyBtn");
+    if (ul) ul.onclick = () => { s.answer.ok = true; s.answer.lucky = false; renderFeedback(); };
     const next = box.querySelector("#nextBtn");
     next.onclick = commitAndNext;
     next.focus({ preventScroll: true });
@@ -905,10 +920,10 @@
   function commitAndNext() {
     const s = session;
     const { w, dir } = s.items[s.i];
-    const { ok, typed } = s.answer;
+    const { ok, typed, lucky } = s.answer;
     const after = nextProgress(w.id, ok, s.kind, dir);
     if (s.kind !== "practice") setProg(dir, w.id, after);
-    s.results.push({ w, dir, ok, typed, after });
+    s.results.push({ w, dir, ok, typed, after, lucky: !!lucky });
     s.i++;
     if (s.i < s.items.length) { renderQuestion(); window.scrollTo(0, 0); }
     else renderResult();
@@ -949,7 +964,7 @@
           ${s.results.map((r) => `
             <li>
               <span class="mark ${r.ok ? "ok" : "ng"}">${r.ok ? "○" : "×"}</span>
-              <div class="body"><div class="w">${esc(r.w.word)} <span class="pos">${esc(r.w.pos || "")}</span>${s.kind === "weekly" ? ` <small class="muted">${r.dir === "en2ja" ? "英→日" : "日→英"}</small>` : ""}</div><div class="m">${esc(r.w.meaning)}</div>${!r.ok && r.typed ? `<div class="m">あなたの答え: <s>${esc(r.typed)}</s></div>` : ""}</div>
+              <div class="body"><div class="w">${esc(r.w.word)} <span class="pos">${esc(r.w.pos || "")}</span>${s.kind === "weekly" ? ` <small class="muted">${r.dir === "en2ja" ? "英→日" : "日→英"}</small>` : ""}</div><div class="m">${esc(r.w.meaning)}</div>${r.lucky ? `<div class="m">🎲 まぐれ当たり</div>` : !r.ok && r.typed ? `<div class="m">あなたの答え: <s>${esc(r.typed)}</s></div>` : ""}</div>
               ${s.kind === "practice" ? "" : r.after.status === "mastered"
                 ? `<span class="when ok">マスター</span>`
                 : r.after.due ? `<span class="when">${fmtDay(r.after.due).replace(/ \(.*\)/, "")}</span>` : ""}
@@ -986,7 +1001,7 @@
         </ol>
         <p class="muted">「毎週の英単語テスト」は、塾の学習記録シートの予定週に合わせて、その週の Vocabulary Test の範囲から出題します（前半は英語 → 意味、後半は意味 → 英語）。結果は単元で解いたときと同じように記録され、間違えた単語は翌日の復習に出ます。週の範囲は 2026年12月14日時点のシートの内容です。</p>
         <p class="muted">日本語で答える問題は、言い方が違って不正解になったときに「合っていたので正解にする」を押せます。</p>
-        <p class="muted">ホームの「4択で答える」を選ぶと、入力のかわりに4つの選択肢から答えを選べます（パソコンでは 1〜4 キーでも選べます）。記録は入力で答えたときと同じです。</p>
+        <p class="muted">ホームの「4択で答える」を選ぶと、入力のかわりに4つの選択肢から答えを選べます（パソコンでは 1〜4 キーでも選べます）。記録は入力で答えたときと同じです。当てずっぽうで正解したときは「🎲 まぐれだった」を押すと、不正解と同じように記録され、翌日の復習に出ます。</p>
       </div>
 
       <div class="card help">
