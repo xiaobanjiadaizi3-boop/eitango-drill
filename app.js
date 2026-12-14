@@ -75,14 +75,18 @@
   const byId = new Map(WORDS.map((w) => [w.id, w]));
   let state = load();
 
+  // 答え方：入力する（type）か 4択から選ぶ（choice）か。記録はどちらも同じ方向の記録に入る
+  const STYLES = ["type", "choice"];
+  const STYLE_LABEL = { type: "入力して答える", choice: "4択で答える" };
   function blankState() {
-    return { progress: { en2ja: {}, ja2en: {} }, settings: { mode: "en2ja" } };
+    return { progress: { en2ja: {}, ja2en: {} }, settings: { mode: "en2ja", style: "type" } };
   }
   // 以前の形式（方向の区別なし）の記録は、両方の方向に引き継ぐ
   function migrate(s) {
     const out = blankState();
     out.settings = { ...out.settings, ...(s.settings || {}) };
     if (!DIRS.includes(out.settings.mode)) out.settings.mode = "en2ja";
+    if (!STYLES.includes(out.settings.style)) out.settings.style = "type";
     const p = s.progress || {};
     if (p.en2ja || p.ja2en) {
       DIRS.forEach((d) => { out.progress[d] = { ...(p[d] || {}) }; });
@@ -102,6 +106,7 @@
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) { /* 保存できない環境 */ }
   }
   function curDir() { return state.settings.mode; }
+  function curStyle() { return state.settings.style || "type"; }
   function prog(id, dir = curDir()) {
     return state.progress[dir][id] || { status: "new", stage: 0, due: null, ok: 0, ng: 0 };
   }
@@ -383,6 +388,42 @@
     return best;
   }
 
+  // ===== 4択の選択肢 =====
+  // 正解1つ + 同じ単語データから選んだダミー3つ。なるべく同じ本・レベルで、品詞が同じ単語から選ぶ。
+  // 正解とも取れる単語（同じ英単語・同じ意味の単語）はダミーにしない
+  function choiceText(w, dir) { return dir === "en2ja" ? w.meaning : w.word; }
+  function makeChoices(w, dir) {
+    const sec = SECTIONS.find((s) => s.units.some((u) => u.words.includes(w)));
+    const posKey = (x) => String(x.pos || "").split(/[・\/]/)[0];
+    const near = sec ? sec.units.flatMap((u) => u.words) : [];
+    const pools = [
+      shuffle(near.filter((x) => posKey(x) === posKey(w))),
+      shuffle(near),
+      shuffle(WORDS.filter((x) => posKey(x) === posKey(w))),
+      shuffle(WORDS),
+    ];
+    const seen = new Set([headKey(w.word), normJa(w.meaning), choiceText(w, dir)]);
+    const picks = [];
+    let tried = 0;
+    for (const pool of pools) {
+      for (const x of pool) {
+        if (picks.length >= 3 || tried > 300) break;
+        if (x === w) continue;
+        const text = choiceText(x, dir);
+        if (seen.has(text) || seen.has(headKey(x.word)) || seen.has(normJa(x.meaning))) continue;
+        tried++;
+        // ダミーが正解扱いになってしまう単語は使わない
+        if (dir === "en2ja" ? checkJa(x.meaning, w) > 0 : checkEn(x.word, w) > 0) continue;
+        // ダミーどうしが同じ意味にならないように
+        if (picks.some((p) => dir === "en2ja" ? checkJa(x.meaning, p) > 0 : checkEn(x.word, p) > 0)) continue;
+        picks.push(x);
+        seen.add(text); seen.add(headKey(x.word)); seen.add(normJa(x.meaning));
+      }
+      if (picks.length >= 3) break;
+    }
+    return shuffle([w, ...picks]).map((x) => ({ text: choiceText(x, dir), correct: x === w }));
+  }
+
   // ===== 表示ユーティリティ =====
   const $app = document.getElementById("app");
   const $title = document.getElementById("title");
@@ -488,7 +529,10 @@
       <div class="mode-switch" role="tablist" aria-label="出題のしかた">
         ${DIRS.map((d) => `<button data-mode="${d}" role="tab" aria-selected="${d === mode}" class="${d === mode ? "on" : ""}">${DIR_LABEL[d]}</button>`).join("")}
       </div>
-      <p class="muted mode-note">進み具合は「${DIR_LABEL.en2ja}」と「${DIR_LABEL.ja2en}」で別々に記録されます。いま表示しているのは <b>${DIR_LABEL[mode]}</b> です。</p>
+      <div class="mode-switch style-switch" role="radiogroup" aria-label="答え方">
+        ${STYLES.map((st) => `<button data-style="${st}" role="radio" aria-checked="${st === curStyle()}" class="${st === curStyle() ? "on" : ""}">${st === "choice" ? "🔘 " : "⌨️ "}${STYLE_LABEL[st]}</button>`).join("")}
+      </div>
+      <p class="muted mode-note">進み具合は「${DIR_LABEL.en2ja}」と「${DIR_LABEL.ja2en}」で別々に記録されます（入力と4択は共通）。いま表示しているのは <b>${DIR_LABEL[mode]}</b> です。</p>
 
       <div class="card">
         <div class="stats">
@@ -530,6 +574,9 @@
     $app.querySelector("#startReview").onclick = () => startSession("review", shuffle(dueWords()));
     $app.querySelectorAll("[data-mode]").forEach((b) => b.onclick = () => {
       state.settings.mode = b.dataset.mode; save(); renderHome();
+    });
+    $app.querySelectorAll("[data-style]").forEach((b) => b.onclick = () => {
+      state.settings.style = b.dataset.style; save(); renderHome();
     });
     const sw = $app.querySelector("#switchDir");
     if (sw) sw.onclick = () => { state.settings.mode = other; save(); renderHome(); };
@@ -590,10 +637,10 @@
   // ===== 画面: 出題 =====
   let session = null;
 
-  function startSession(kind, words, unit = null, dir = curDir()) {
+  function startSession(kind, words, unit = null, dir = curDir(), style = curStyle()) {
     if (!words.length) return;
     session = {
-      kind, unit, dir, i: 0, results: [],
+      kind, unit, dir, style, i: 0, results: [],
       items: words.map((w) => ({ w, dir })),
     };
     renderQuestion();
@@ -613,8 +660,11 @@
     $title.textContent = sessionTitle();
     $back.hidden = false;
     const en2ja = dir === "en2ja";
-    const tag = s.kind === "review" ? `<span class="q-tag review">復習</span>`
-      : s.kind === "practice" ? `<span class="q-tag">練習</span>` : `<span class="q-tag">${en2ja ? "英語 → 意味" : "意味 → 英語"}</span>`;
+    const choice = s.style === "choice";
+    const tag = (s.kind === "review" ? `<span class="q-tag review">復習</span>`
+      : s.kind === "practice" ? `<span class="q-tag">練習</span>` : `<span class="q-tag">${en2ja ? "英語 → 意味" : "意味 → 英語"}</span>`)
+      + (choice ? ` <span class="q-tag">4択</span>` : "");
+    if (choice) s.choices = makeChoices(w, dir);
 
     $app.innerHTML = `
       <div class="progress-row">
@@ -627,20 +677,30 @@
           ? `<div class="q-word">${esc(w.word)} ${canSpeak ? `<button class="speak" data-speak="${esc(w.word)}" aria-label="発音">🔊</button>` : ""}</div>`
           : `<div class="q-word ja">${esc(w.meaning)}</div>`}
         ${w.pos ? `<div class="q-pos"><span class="pos">${esc(w.pos)}</span></div>` : ""}
-        <div class="q-prompt">${en2ja ? "意味を日本語で入力してください" : "英語を入力してください"}</div>
+        <div class="q-prompt">${choice ? (en2ja ? "正しい意味を選んでください" : "正しい英語を選んでください")
+          : en2ja ? "意味を日本語で入力してください" : "英語を入力してください"}</div>
       </div>
+      ${choice ? `
+      <div class="choices ${en2ja ? "ja" : "en"}" id="choices">
+        ${s.choices.map((c, i) => `<button class="choice" data-choice="${i}"><span class="key">${i + 1}</span><span class="txt">${esc(c.text)}</span></button>`).join("")}
+      </div>` : `
       <form class="answer-box" id="answerForm" autocomplete="off">
         <input id="answer" type="text" enterkeyhint="done"
           ${en2ja ? 'lang="ja" placeholder="意味"' : 'lang="en" placeholder="English" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="latin"'}>
         <button class="btn" type="submit">答える</button>
-      </form>
+      </form>`}
       <div class="sub-actions">
         <button class="link-btn" id="dontKnow">わからない</button>
-        ${en2ja ? "" : `<button class="link-btn" id="hintBtn">ヒント</button>`}
+        ${en2ja || choice ? "" : `<button class="link-btn" id="hintBtn">ヒント</button>`}
       </div>
       <div id="hint"></div>
       <div id="feedback"></div>`;
 
+    $app.querySelector("#dontKnow").onclick = () => answer("");
+    if (choice) {
+      $app.querySelectorAll("[data-choice]").forEach((b) => b.onclick = () => answerChoice(+b.dataset.choice));
+      return;
+    }
     const input = $app.querySelector("#answer");
     input.focus();
     $app.querySelector("#answerForm").onsubmit = (e) => {
@@ -648,7 +708,6 @@
       if (!input.value.trim()) { input.focus(); return; }
       answer(input.value);
     };
-    $app.querySelector("#dontKnow").onclick = () => answer("");
     const hintBtn = $app.querySelector("#hintBtn");
     if (hintBtn) hintBtn.onclick = () => {
       const first = splitVariants(w.word)[0];
@@ -660,6 +719,7 @@
     const s = session;
     if (s.answer) return;
     const { w, dir } = s.items[s.i];
+    if (s.style === "choice") { answerChoice(-1); return; }
     const r = typed === "" ? 0 : dir === "en2ja" ? checkJa(typed, w) : checkEn(typed, w);
     const ok = r > 0;
     s.answer = { typed, ok, close: r === 2, overridden: false };
@@ -670,6 +730,30 @@
     $app.querySelectorAll("#answerForm button, .sub-actions button").forEach((b) => b.disabled = true);
     renderFeedback();
   }
+
+  // 4択：idx は押した選択肢の番号（-1 は「わからない」）
+  function answerChoice(idx) {
+    const s = session;
+    if (!s || s.answer) return;
+    const picked = s.choices[idx];
+    const ok = !!(picked && picked.correct);
+    s.answer = { typed: picked ? picked.text : "", ok, close: false, overridden: false };
+    $app.querySelectorAll("[data-choice]").forEach((b, i) => {
+      b.disabled = true;
+      if (s.choices[i].correct) b.classList.add("ok");
+      else if (i === idx) b.classList.add("ng");
+    });
+    $app.querySelectorAll(".sub-actions button").forEach((b) => b.disabled = true);
+    renderFeedback();
+  }
+
+  // 4択はキーボードの 1〜4 でも選べる（パソコン用）
+  document.addEventListener("keydown", (e) => {
+    if (!session || session.style !== "choice" || session.answer || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!$app.querySelector("#choices")) return;
+    const n = "1234".indexOf(e.key);
+    if (n >= 0 && n < session.choices.length) { e.preventDefault(); answerChoice(n); }
+  });
 
   function renderFeedback() {
     const s = session;
@@ -688,7 +772,7 @@
         ${ok && close && !overridden ? `<div class="yours">あなたの答え「${esc(typed)}」は意味が近いので正解にしました。</div>` : ""}
         ${entryHtml(w)}
         <div class="note">${describe(before, after, ok, s.kind)}</div>
-        ${!ok && typed ? `<button class="link-btn override" id="override">合っていたので正解にする</button>` : ""}
+        ${!ok && typed && s.style !== "choice" ? `<button class="link-btn override" id="override">合っていたので正解にする</button>` : ""}
       </div>
       <div class="next-wrap">
         <button class="btn block" id="nextBtn">${last ? "結果を見る" : "次へ"}</button>
@@ -751,9 +835,9 @@
       <button class="btn block plain" id="home">ホームへ戻る</button>`;
 
     const q = (id) => $app.querySelector(id);
-    if (q("#practice")) q("#practice").onclick = () => startSession("practice", shuffle(wrong), null, s.dir);
-    if (q("#toReview")) q("#toReview").onclick = () => startSession("review", shuffle(dueWords(s.dir)), null, s.dir);
-    if (q("#nextUnit")) q("#nextUnit").onclick = () => startSession("unit", shuffle(nextUnit.words), nextUnit, s.dir);
+    if (q("#practice")) q("#practice").onclick = () => startSession("practice", shuffle(wrong), null, s.dir, s.style);
+    if (q("#toReview")) q("#toReview").onclick = () => startSession("review", shuffle(dueWords(s.dir)), null, s.dir, s.style);
+    if (q("#nextUnit")) q("#nextUnit").onclick = () => startSession("unit", shuffle(nextUnit.words), nextUnit, s.dir, s.style);
     q("#home").onclick = renderHome;
     window.scrollTo(0, 0);
   }
@@ -774,6 +858,7 @@
           <li>復習で間違えたら、また翌日からやり直しになります。</li>
         </ol>
         <p class="muted">日本語で答える問題は、言い方が違って不正解になったときに「合っていたので正解にする」を押せます。</p>
+        <p class="muted">ホームの「4択で答える」を選ぶと、入力のかわりに4つの選択肢から答えを選べます（パソコンでは 1〜4 キーでも選べます）。記録は入力で答えたときと同じです。</p>
       </div>
 
       <div class="card help">

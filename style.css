@@ -295,3 +295,31 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .test-name b { display: block; font-size: 15px; }
 .test-name small { color: var(--sub); font-size: 12px; }
 .btn.test-all { flex: none; padding: 8px 12px; font-size: 13px; }
+
+/* ---- 4択 ---- */
+.style-switch { margin-bottom: 8px; }
+.style-switch button { font-size: 14px; }
+.choices { display: grid; grid-template-columns: 1fr; gap: 8px; }
+@media (min-width: 560px) { .choices { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.choice {
+  display: flex; align-items: center; gap: 10px;
+  min-height: 56px; padding: 10px 14px; text-align: left;
+  border-radius: 12px; border: 2px solid var(--line);
+  background: var(--card); color: var(--text);
+  font-size: 16px; line-height: 1.35; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+.choices.en .choice { font-size: 18px; font-weight: 700; }
+.choice .key {
+  flex: none; width: 26px; height: 26px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 800;
+}
+.choice .txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+@media (hover: hover) { .choice:not(:disabled):hover { border-color: var(--accent); } }
+.choice:not(:disabled):active { background: var(--accent-soft); }
+.choice:disabled { cursor: default; opacity: .6; }
+.choice.ok { border-color: var(--ok); background: var(--ok-soft); opacity: 1; }
+.choice.ok .key { background: var(--ok); color: #fff; }
+.choice.ng { border-color: var(--ng); background: var(--ng-soft); opacity: 1; }
+.choice.ng .key { background: var(--ng); color: #fff; }
