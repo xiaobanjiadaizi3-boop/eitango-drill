@@ -674,7 +674,7 @@
         <div class="wk-head"><span class="q-tag">${when}</span> <b>${esc(weekTitle(wk))}</b> <span class="muted">${weekRange(wk)}</span></div>
         <p class="wk-range">Vocabulary Test No.${noRanges(wk.testObjs.map((x) => x.no))}（${n}語）</p>
         ${wk.missing.length ? `<p class="muted wk-note">No.${noRanges(wk.missing)} は教材のページ範囲で単語番号がないため、ここには入っていません。</p>` : ""}
-        <p class="muted wk-note">前半は英語 → 意味、後半は意味 → 英語（頭文字ヒントつき）です。答え方はいまの設定（${STYLE_LABEL[curStyle()]}）です。</p>
+        <p class="muted wk-note">前半は英語 → 意味、後半は意味 → 英語（入力で答えるときは頭文字ヒントつき）です。答え方はいまの設定（${STYLE_LABEL[curStyle()]}）です。</p>
         ${rec ? `<p class="wk-rec">前回 <b>${rec.last.score} / ${rec.last.total}</b>（${esc(rec.last.date)}）${rec.best ? `・ベスト ${rec.best.score} / ${rec.best.total}` : ""}</p>` : ""}
         ${n ? `<button class="btn block" data-weekly-start="${idx}" data-count="${small}">${small}問のテストをはじめる</button>
         ${n > small ? `<button class="btn block ghost" data-weekly-start="${idx}" data-count="${n}">全${n}問でテストする</button>` : ""}`
@@ -802,7 +802,7 @@
         <button class="link-btn" id="dontKnow">わからない</button>
         ${en2ja || choice || s.kind === "weekly" ? "" : `<button class="link-btn" id="hintBtn">ヒント</button>`}
       </div>
-      <div id="hint">${s.kind === "weekly" && !en2ja ? hintHtml(w) : ""}</div>
+      <div id="hint">${s.kind === "weekly" && !en2ja && !choice ? hintHtml(w) : ""}</div>
       <div id="feedback"></div>`;
 
     $app.querySelector("#dontKnow").onclick = () => answer("");
