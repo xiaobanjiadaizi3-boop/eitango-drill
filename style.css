@@ -323,3 +323,22 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .choice.ok .key { background: var(--ok); color: #fff; }
 .choice.ng { border-color: var(--ng); background: var(--ng-soft); opacity: 1; }
 .choice.ng .key { background: var(--ng); color: #fff; }
+
+/* 毎週の英単語テスト */
+.weekly-card .wk-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.weekly-card .wk-head .q-tag { margin: 0; }
+.weekly-card .wk-head b { font-size: 17px; }
+.weekly-card .wk-range { margin: 8px 0 2px; font-weight: 700; }
+.weekly-card .wk-note { margin: 2px 0; font-size: 12px; }
+.weekly-card .wk-rec { margin: 6px 0 0; font-size: 14px; }
+.weekly-card .btn.block { margin-top: 12px; }
+.weekly-card .btn.block + .btn.block { margin-top: 8px; }
+.wk-list { margin-top: 12px; }
+.wk-list summary { cursor: pointer; color: var(--sub); font-size: 14px; padding: 4px 0; }
+.wk-weeks { display: grid; gap: 6px; margin-top: 6px; }
+.wk-week {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left;
+  padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--text); font-size: 14px;
+}
+.wk-week.on { border-color: var(--accent); background: var(--accent-soft); }
+.wk-week small { display: block; color: var(--sub); font-size: 12px; }

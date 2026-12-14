@@ -44,6 +44,29 @@
     const nos = u.words.map((w) => w.no).filter((n) => n != null);
     u.label = nos.length ? `No.${nos[0]}〜${nos[nos.length - 1]}` : `Unit ${u.index + 1}`;
   });
+  // 毎週の英単語テスト：塾の学習記録シートの予定週ごとに、その週の Vocabulary Test の範囲から出題する
+  // （ページ範囲のテストは単語番号がないので出題できない → missing に入れて画面に書く）
+  const WEEKLY = (window.WEEKLY || []).map((wk) => {
+    const [y, m, d] = wk.start.split("-").map(Number);
+    const tests = wk.tests.map((no) => TESTS.find((t) => t.no === no && t.words.length)).filter(Boolean);
+    return {
+      ...wk,
+      startDay: Math.floor(Date.UTC(y, m - 1, d) / 86400000),
+      testObjs: tests,
+      missing: wk.tests.filter((no) => !tests.some((t) => t.no === no)),
+      words: tests.flatMap((t) => t.words),
+    };
+  });
+  // 番号の並びを「61〜64・74〜78」のようにまとめて書く
+  function noRanges(nos) {
+    const out = [];
+    nos.slice().sort((a, b) => a - b).forEach((n) => {
+      const last = out[out.length - 1];
+      if (last && n === last[1] + 1) last[1] = n; else out.push([n, n]);
+    });
+    return out.map(([a, b]) => a === b ? `${a}` : `${a}〜${b}`).join("・");
+  }
+
   // 同じ英単語の意味を、本をまたいでまとめる（どちらの本の訳で答えても正解にするため）
   const byHead = new Map();
   WORDS.forEach((w) => {
@@ -79,7 +102,7 @@
   const STYLES = ["type", "choice"];
   const STYLE_LABEL = { type: "入力して答える", choice: "4択で答える" };
   function blankState() {
-    return { progress: { en2ja: {}, ja2en: {} }, settings: { mode: "en2ja", style: "type" } };
+    return { progress: { en2ja: {}, ja2en: {} }, settings: { mode: "en2ja", style: "type" }, weekly: {} };
   }
   // 以前の形式（方向の区別なし）の記録は、両方の方向に引き継ぐ
   function migrate(s) {
@@ -87,6 +110,7 @@
     out.settings = { ...out.settings, ...(s.settings || {}) };
     if (!DIRS.includes(out.settings.mode)) out.settings.mode = "en2ja";
     if (!STYLES.includes(out.settings.style)) out.settings.style = "type";
+    if (s.weekly && typeof s.weekly === "object") out.weekly = { ...s.weekly };
     const p = s.progress || {};
     if (p.en2ja || p.ja2en) {
       DIRS.forEach((d) => { out.progress[d] = { ...(p[d] || {}) }; });
@@ -553,6 +577,8 @@
         ${otherDue ? `<p class="other-due">「${DIR_LABEL[other]}」にも今日の復習が ${otherDue} 問あります。<button class="link-btn" id="switchDir">切り替える</button></p>` : ""}
       </div>
 
+      ${weeklyCardHtml()}
+
       <div class="section-title">単元（テスト番号ごと）</div>
       ${SECTIONS.map((sec, i) => {
         const ws = sec.units.flatMap((u) => u.words);
@@ -580,6 +606,14 @@
     });
     const sw = $app.querySelector("#switchDir");
     if (sw) sw.onclick = () => { state.settings.mode = other; save(); renderHome(); };
+    $app.querySelectorAll("[data-weekly-start]").forEach((b) => b.onclick = () => {
+      startWeekly(WEEKLY[+b.dataset.weeklyStart], +b.dataset.count);
+    });
+    $app.querySelectorAll("[data-week-pick]").forEach((b) => b.onclick = () => {
+      weekPick = +b.dataset.weekPick; renderHome();
+      const c = $app.querySelector(".weekly-card");
+      if (c) c.scrollIntoView({ block: "start" });
+    });
     $app.querySelectorAll("details.level").forEach((d) => d.addEventListener("toggle", () => {
       if (!d.open) return;
       // 開いたレベルを覚えておき、ほかのレベルは閉じる
@@ -605,6 +639,78 @@
     if (!b || session) return;
     const u = UNITS[+b.dataset.unit];
     startSession("unit", shuffle(u.words), u);
+  }
+
+  // ===== 毎週の英単語テスト =====
+  const WEEKLY_SIZE = 20;  // 1回のテストの問題数（「全問」も選べる）
+  let weekPick = null;     // ホームで別の週を選んだとき
+  // 今日が入っている週。なければ次の週、それもなければ最後の週
+  function currentWeekIndex() {
+    const t = today();
+    let i = WEEKLY.findIndex((wk) => t >= wk.startDay && t < wk.startDay + 7);
+    if (i < 0) i = WEEKLY.findIndex((wk) => wk.startDay > t);
+    if (i < 0) i = WEEKLY.length - 1;
+    return i;
+  }
+  function weekRange(wk) {
+    const md = (n) => { const d = new Date(n * 86400000); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
+    return `${md(wk.startDay)}〜${md(wk.startDay + 6)}`;
+  }
+  function weekTitle(wk) { return `${wk.label}（${wk.round === 2 ? "2回目" : "1回目"}）`; }
+
+  function weeklyCardHtml() {
+    if (!WEEKLY.length) return "";
+    const cur = currentWeekIndex();
+    const idx = weekPick != null && WEEKLY[weekPick] ? weekPick : cur;
+    const wk = WEEKLY[idx];
+    const t = today();
+    const when = idx === cur && t >= wk.startDay && t < wk.startDay + 7 ? "今週" : wk.startDay > t ? "これからの週" : "前の週";
+    const rec = (state.weekly || {})[wk.label];
+    const n = wk.words.length;
+    const small = Math.min(WEEKLY_SIZE, n);
+    return `
+      <div class="section-title">毎週の英単語テスト</div>
+      <div class="card weekly-card">
+        <div class="wk-head"><span class="q-tag">${when}</span> <b>${esc(weekTitle(wk))}</b> <span class="muted">${weekRange(wk)}</span></div>
+        <p class="wk-range">Vocabulary Test No.${noRanges(wk.testObjs.map((x) => x.no))}（${n}語）</p>
+        ${wk.missing.length ? `<p class="muted wk-note">No.${noRanges(wk.missing)} は教材のページ範囲で単語番号がないため、ここには入っていません。</p>` : ""}
+        <p class="muted wk-note">前半は英語 → 意味、後半は意味 → 英語（頭文字ヒントつき）です。答え方はいまの設定（${STYLE_LABEL[curStyle()]}）です。</p>
+        ${rec ? `<p class="wk-rec">前回 <b>${rec.last.score} / ${rec.last.total}</b>（${esc(rec.last.date)}）${rec.best ? `・ベスト ${rec.best.score} / ${rec.best.total}` : ""}</p>` : ""}
+        ${n ? `<button class="btn block" data-weekly-start="${idx}" data-count="${small}">${small}問のテストをはじめる</button>
+        ${n > small ? `<button class="btn block ghost" data-weekly-start="${idx}" data-count="${n}">全${n}問でテストする</button>` : ""}`
+        : `<p class="muted">この週は出題できる単語がありません。</p>`}
+        <details class="wk-list">
+          <summary>ほかの週を選ぶ</summary>
+          <div class="wk-weeks">
+            ${WEEKLY.map((x, i) => {
+              const r = (state.weekly || {})[x.label];
+              return `<button class="wk-week ${i === idx ? "on" : ""}" data-week-pick="${i}">
+                <span><b>${esc(weekTitle(x))}</b>${i === cur ? ` <span class="badge warn">今週</span>` : ""}<small>No.${noRanges(x.tests)}</small></span>
+                <span class="badge ${r ? "ok" : ""}">${r ? `${r.best.score}/${r.best.total}` : "未受験"}</span>
+              </button>`;
+            }).join("")}
+          </div>
+        </details>
+      </div>`;
+  }
+
+  // 各テスト番号から均等に選び、前半を英語→意味、後半を意味→英語にする
+  function startWeekly(wk, count) {
+    const pools = wk.testObjs.map((t) => shuffle(t.words));
+    const picked = [];
+    const want = Math.min(count, wk.words.length);
+    while (picked.length < want) {
+      let added = false;
+      for (const p of shuffle(pools)) {
+        if (picked.length >= want) break;
+        if (p.length) { picked.push(p.pop()); added = true; }
+      }
+      if (!added) break;
+    }
+    const words = shuffle(picked);
+    const half = Math.ceil(words.length / 2);
+    const items = words.map((w, i) => ({ w, dir: i < half ? "en2ja" : "ja2en" }));
+    startItems("weekly", items, { week: wk });
   }
 
   // 前回開いていたレベル。なければ、まだマスターしていない語がある最初のレベル
@@ -638,17 +744,19 @@
   let session = null;
 
   function startSession(kind, words, unit = null, dir = curDir(), style = curStyle()) {
-    if (!words.length) return;
-    session = {
-      kind, unit, dir, style, i: 0, results: [],
-      items: words.map((w) => ({ w, dir })),
-    };
+    startItems(kind, words.map((w) => ({ w, dir })), unit, dir, style);
+  }
+  // items: [{ w: 単語, dir: "en2ja" | "ja2en" }]（毎週のテストは1回の中で方向がまざる）
+  function startItems(kind, items, unit = null, dir = curDir(), style = curStyle()) {
+    if (!items.length) return;
+    session = { kind, unit, dir, style, i: 0, results: [], items };
     renderQuestion();
   }
 
   function sessionTitle() {
     if (session.kind === "review") return `今日の復習（${DIR_LABEL[session.dir]}）`;
     if (session.kind === "practice") return "間違えた問題の練習";
+    if (session.kind === "weekly") return `${session.unit.week.label}の英単語テスト`;
     const u = session.unit;
     return u.test ? `Vocabulary Test No.${u.test.no}` : `${u.section.title} ${u.label}`;
   }
@@ -661,7 +769,8 @@
     $back.hidden = false;
     const en2ja = dir === "en2ja";
     const choice = s.style === "choice";
-    const tag = (s.kind === "review" ? `<span class="q-tag review">復習</span>`
+    const tag = (s.kind === "weekly" ? `<span class="q-tag review">週テスト</span> <span class="q-tag">${en2ja ? "英語 → 意味" : "意味 → 英語"}</span>`
+      : s.kind === "review" ? `<span class="q-tag review">復習</span>`
       : s.kind === "practice" ? `<span class="q-tag">練習</span>` : `<span class="q-tag">${en2ja ? "英語 → 意味" : "意味 → 英語"}</span>`)
       + (choice ? ` <span class="q-tag">4択</span>` : "");
     if (choice) s.choices = makeChoices(w, dir);
@@ -691,9 +800,9 @@
       </form>`}
       <div class="sub-actions">
         <button class="link-btn" id="dontKnow">わからない</button>
-        ${en2ja || choice ? "" : `<button class="link-btn" id="hintBtn">ヒント</button>`}
+        ${en2ja || choice || s.kind === "weekly" ? "" : `<button class="link-btn" id="hintBtn">ヒント</button>`}
       </div>
-      <div id="hint"></div>
+      <div id="hint">${s.kind === "weekly" && !en2ja ? hintHtml(w) : ""}</div>
       <div id="feedback"></div>`;
 
     $app.querySelector("#dontKnow").onclick = () => answer("");
@@ -709,10 +818,12 @@
       answer(input.value);
     };
     const hintBtn = $app.querySelector("#hintBtn");
-    if (hintBtn) hintBtn.onclick = () => {
-      const first = splitVariants(w.word)[0];
-      $app.querySelector("#hint").innerHTML = `<div class="hint">${esc(first.replace(/[a-zA-Z]/g, (c, i) => (i === 0 || first[i - 1] === " ") ? c : "＿"))}</div>`;
-    };
+    if (hintBtn) hintBtn.onclick = () => { $app.querySelector("#hint").innerHTML = hintHtml(w); };
+  }
+  // 頭文字ヒント（例: c＿＿＿＿＿ ＿＿）
+  function hintHtml(w) {
+    const first = splitVariants(w.word)[0];
+    return `<div class="hint">${esc(first.replace(/[a-zA-Z]/g, (c, i) => (i === 0 || first[i - 1] === " ") ? c : "＿"))}</div>`;
   }
 
   function answer(typed) {
@@ -807,7 +918,22 @@
   function renderResult() {
     const s = session;
     const correct = s.results.filter((r) => r.ok).length;
-    const wrong = s.results.filter((r) => !r.ok).map((r) => r.w);
+    const wrongItems = s.results.filter((r) => !r.ok).map((r) => ({ w: r.w, dir: r.dir }));
+    const wrong = wrongItems.map((x) => x.w);
+    let weeklyNote = "";
+    if (s.kind === "weekly" && !s.saved) {
+      // 毎週のテストの点数を記録（このブラウザの中だけ）
+      const wk = s.unit.week;
+      const d = new Date();
+      const rec = { score: correct, total: s.results.length, date: `${d.getMonth() + 1}/${d.getDate()}` };
+      const old = (state.weekly || {})[wk.label];
+      const rate = (x) => x.score / x.total;
+      const best = !old || !old.best || rate(rec) > rate(old.best) || (rate(rec) === rate(old.best) && rec.total >= old.best.total) ? rec : old.best;
+      state.weekly = { ...(state.weekly || {}), [wk.label]: { last: rec, best } };
+      save();
+      s.saved = true;
+      weeklyNote = old ? `前回は ${old.last.score} / ${old.last.total} でした。` : "";
+    }
     const nextUnit = s.kind === "unit" ? UNITS[s.unit.index + 1] || null : null;
     const remainingDue = dueWords(s.dir).length;
 
@@ -816,13 +942,14 @@
       <div class="card score">
         <div class="big">${correct}<small> / ${s.results.length}</small></div>
         <p>${correct === s.results.length ? "全問正解！すばらしい！" : `間違えた ${wrong.length} 語は${s.kind === "practice" ? "復習予定に入っています" : "明日の復習に出ます"}。`}</p>
+        ${s.kind === "weekly" ? `<p class="muted">${esc(weeklyNote)}点数はホームの「毎週の英単語テスト」に残ります。</p>` : ""}
       </div>
       <div class="card">
         <ul class="list">
           ${s.results.map((r) => `
             <li>
               <span class="mark ${r.ok ? "ok" : "ng"}">${r.ok ? "○" : "×"}</span>
-              <div class="body"><div class="w">${esc(r.w.word)} <span class="pos">${esc(r.w.pos || "")}</span></div><div class="m">${esc(r.w.meaning)}</div></div>
+              <div class="body"><div class="w">${esc(r.w.word)} <span class="pos">${esc(r.w.pos || "")}</span>${s.kind === "weekly" ? ` <small class="muted">${r.dir === "en2ja" ? "英→日" : "日→英"}</small>` : ""}</div><div class="m">${esc(r.w.meaning)}</div>${!r.ok && r.typed ? `<div class="m">あなたの答え: <s>${esc(r.typed)}</s></div>` : ""}</div>
               ${s.kind === "practice" ? "" : r.after.status === "mastered"
                 ? `<span class="when ok">マスター</span>`
                 : r.after.due ? `<span class="when">${fmtDay(r.after.due).replace(/ \(.*\)/, "")}</span>` : ""}
@@ -835,7 +962,7 @@
       <button class="btn block plain" id="home">ホームへ戻る</button>`;
 
     const q = (id) => $app.querySelector(id);
-    if (q("#practice")) q("#practice").onclick = () => startSession("practice", shuffle(wrong), null, s.dir, s.style);
+    if (q("#practice")) q("#practice").onclick = () => startItems("practice", shuffle(wrongItems), null, s.dir, s.style);
     if (q("#toReview")) q("#toReview").onclick = () => startSession("review", shuffle(dueWords(s.dir)), null, s.dir, s.style);
     if (q("#nextUnit")) q("#nextUnit").onclick = () => startSession("unit", shuffle(nextUnit.words), nextUnit, s.dir, s.style);
     q("#home").onclick = renderHome;
@@ -857,6 +984,7 @@
           <li>3回の復習をすべて正解すると <b>マスター</b> です。</li>
           <li>復習で間違えたら、また翌日からやり直しになります。</li>
         </ol>
+        <p class="muted">「毎週の英単語テスト」は、塾の学習記録シートの予定週に合わせて、その週の Vocabulary Test の範囲から出題します（前半は英語 → 意味、後半は意味 → 英語）。結果は単元で解いたときと同じように記録され、間違えた単語は翌日の復習に出ます。週の範囲は 2026年12月14日時点のシートの内容です。</p>
         <p class="muted">日本語で答える問題は、言い方が違って不正解になったときに「合っていたので正解にする」を押せます。</p>
         <p class="muted">ホームの「4択で答える」を選ぶと、入力のかわりに4つの選択肢から答えを選べます（パソコンでは 1〜4 キーでも選べます）。記録は入力で答えたときと同じです。</p>
       </div>
