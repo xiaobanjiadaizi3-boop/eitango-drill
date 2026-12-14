@@ -346,3 +346,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus
 .next-wrap .btn.plain { background: var(--card); }
 .topbar h1 { min-width: 0; }
 .app-version { flex: none; font-size: 11px; font-weight: 600; opacity: .8; letter-spacing: .02em; }
+
+/* 途中でやめる・続きから再開 */
+.pause-wrap { margin-top: 18px; text-align: center; }
+.btn.small { padding: 8px 14px; font-size: 13px; }
+.resume-card { background: var(--accent-soft); border-color: transparent; }
+.resume-card > b { font-size: 16px; }
+.resume-card p { margin: 4px 0 12px; font-size: 13px; color: var(--sub); }
+.resume-card p b { color: inherit; font-size: 14px; }
+.resume-card .resume-note { margin: 8px 0 0; font-size: 12px; }
+.resume-card .link-btn { font-size: 13px; padding: 6px 0 0; }

@@ -4,7 +4,8 @@
   // ===== バージョン =====
   // 変更を公開するたびにここだけ上げる（画面右上に表示される）
   // 1.0 公開 / 1.1 4択 / 1.2 毎週の英単語テスト / 1.3 まぐれ当たりボタン・バージョン表示
-  const APP_VERSION = "1.3";
+  // 1.4 テストを途中でやめる・続きから再開する／ページを開き直すと記録が消えていた不具合を修正
+  const APP_VERSION = "1.4";
 
   // ===== 設定 =====
   const UNIT_SIZE = 30;  // テスト番号がない本（熟語・ターゲット）は30問ずつ
@@ -12,6 +13,7 @@
   const INTERVALS = [1, 2, 4];
   const REVIEW_STEPS = INTERVALS.length;
   const STORAGE_KEY = "wordDrill.v1";
+  const PAUSE_KEY = "wordDrill.paused";  // 途中でやめたテスト（このブラウザの中だけ）
 
   // ===== 単語データ =====
   // 本・レベルごとにまとめ（SECTIONS）、その中を単元（UNITS）に分ける。
@@ -101,11 +103,12 @@
   const DIRS = ["en2ja", "ja2en"];
   const DIR_LABEL = { en2ja: "英語 → 意味", ja2en: "意味 → 英語" };
   const byId = new Map(WORDS.map((w) => [w.id, w]));
-  let state = load();
 
   // 答え方：入力する（type）か 4択から選ぶ（choice）か。記録はどちらも同じ方向の記録に入る
   const STYLES = ["type", "choice"];
   const STYLE_LABEL = { type: "入力して答える", choice: "4択で答える" };
+  // 読み込みは STYLES を決めた後に行う（先に読むと migrate でエラーになり、記録が空として扱われていた）
+  let state = load();
   function blankState() {
     return { progress: { en2ja: {}, ja2en: {} }, settings: { mode: "en2ja", style: "type" }, weekly: {} };
   }
@@ -134,6 +137,76 @@
   function save() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) { /* 保存できない環境 */ }
   }
+  // ===== 途中でやめたテスト =====
+  // 答えた問題はその場で記録されるので、ここには「出題の順番・いま何問目か・それまでの結果」だけを残す
+  function sessionRef(s) {
+    if (s.kind === "weekly") return { week: s.unit.week.label };
+    if (s.kind === "unit") return s.unit.label === "全範囲" && s.unit.test ? { test: s.unit.test.no } : { unit: s.unit.index };
+    return null;
+  }
+  function savePaused() {
+    const s = session;
+    if (!s || s.kind === "practice" || s.i <= 0 || s.i >= s.items.length) return;
+    const data = {
+      kind: s.kind, dir: s.dir, style: s.style, i: s.i, ref: sessionRef(s), at: Date.now(),
+      items: s.items.map((x) => [x.w.id, x.dir]),
+      results: s.results.map((r) => ({ id: r.w.id, dir: r.dir, ok: r.ok, typed: r.typed || "", lucky: r.lucky, after: r.after })),
+    };
+    try { localStorage.setItem(PAUSE_KEY, JSON.stringify(data)); } catch (e) { /* 保存できない環境 */ }
+  }
+  function clearPaused() {
+    try { localStorage.removeItem(PAUSE_KEY); } catch (e) { /* 保存できない環境 */ }
+  }
+  // 保存した続きを、出題できる形に戻す。単語データが変わって戻せないときは null
+  function loadPaused() {
+    let d;
+    try { d = JSON.parse(localStorage.getItem(PAUSE_KEY)); } catch (e) { d = null; }
+    if (!d || !Array.isArray(d.items) || !Array.isArray(d.results)) return null;
+    if (!["unit", "review", "weekly"].includes(d.kind) || !DIRS.includes(d.dir) || !STYLES.includes(d.style)) return null;
+    const items = d.items.map(([id, dir]) => ({ w: byId.get(id), dir }));
+    const results = d.results.map((r) => ({ ...r, w: byId.get(r.id) }));
+    if (items.some((x) => !x.w || !DIRS.includes(x.dir)) || results.some((r) => !r.w)) return null;
+    if (!(d.i > 0 && d.i < items.length) || results.length !== d.i) return null;
+    let unit = null;
+    const ref = d.ref || {};
+    if (d.kind === "weekly") {
+      const wk = WEEKLY.find((x) => x.label === ref.week);
+      if (!wk) return null;
+      unit = { week: wk };
+    } else if (d.kind === "unit") {
+      if (ref.test != null) {
+        const t = TESTS.find((x) => x.no === ref.test && x.units.length);
+        if (!t) return null;
+        const last = t.units[t.units.length - 1];
+        unit = { index: last.index, section: last.section, label: "全範囲", test: t };
+      } else {
+        unit = UNITS[ref.unit];
+        if (!unit) return null;
+      }
+    }
+    return { kind: d.kind, unit, dir: d.dir, style: d.style, i: d.i, results, items, at: d.at };
+  }
+  // 途中でやめる：答えて「次へ」を押す前なら、その答えも記録してからやめる
+  // then: やめたあとに開く画面（ふつうはホーム、⚙ を押したときは設定）
+  function pauseSession(then = renderHome) {
+    const s = session;
+    if (!s) { then(); return; }
+    if (s.answer) {
+      commitAnswer();
+      if (s.i >= s.items.length) { if (s.kind !== "practice") clearPaused(); renderResult(); return; }
+    }
+    savePaused();
+    then();
+  }
+  function inQuestion() { return !!(session && session.i < session.items.length && $app.querySelector(".q-card")); }
+  function resumePaused() {
+    const p = loadPaused();
+    if (!p) { clearPaused(); renderHome(); return; }
+    session = { ...p, resumed: true };
+    renderQuestion();
+    window.scrollTo(0, 0);
+  }
+
   function curDir() { return state.settings.mode; }
   function curStyle() { return state.settings.style || "type"; }
   function prog(id, dir = curDir()) {
@@ -555,6 +628,7 @@
     const mode = curDir();
     const other = DIRS.find((d) => d !== mode);
     const otherDue = dueWords(other).length;
+    const paused = loadPaused();
 
     $app.innerHTML = `
       <div class="mode-switch" role="tablist" aria-label="出題のしかた">
@@ -564,6 +638,8 @@
         ${STYLES.map((st) => `<button data-style="${st}" role="radio" aria-checked="${st === curStyle()}" class="${st === curStyle() ? "on" : ""}">${st === "choice" ? "🔘 " : "⌨️ "}${STYLE_LABEL[st]}</button>`).join("")}
       </div>
       <p class="muted mode-note">進み具合は「${DIR_LABEL.en2ja}」と「${DIR_LABEL.ja2en}」で別々に記録されます（入力と4択は共通）。いま表示しているのは <b>${DIR_LABEL[mode]}</b> です。</p>
+
+      ${paused ? pausedCardHtml(paused) : ""}
 
       <div class="card">
         <div class="stats">
@@ -605,6 +681,17 @@
       }).join("")}`;
 
     $app.querySelector("#startReview").onclick = () => startSession("review", shuffle(dueWords()));
+    const rs = $app.querySelector("#resumeBtn");
+    if (rs) rs.onclick = () => resumePaused();
+    // 続きを消すのは、同じボタンを2回押したとき
+    const dp = $app.querySelector("#dropPaused");
+    if (dp) {
+      let armed = false;
+      dp.onclick = () => {
+        if (!armed) { armed = true; dp.textContent = "もう一度押すと続きを消します（答えた分の記録は残ります）"; return; }
+        clearPaused(); renderHome();
+      };
+    }
     $app.querySelectorAll("[data-mode]").forEach((b) => b.onclick = () => {
       state.settings.mode = b.dataset.mode; save(); renderHome();
     });
@@ -646,6 +733,21 @@
     if (!b || session) return;
     const u = UNITS[+b.dataset.unit];
     startSession("unit", shuffle(u.words), u);
+  }
+
+  function pausedCardHtml(p) {
+    const correct = p.results.filter((r) => r.ok).length;
+    const d = p.at ? new Date(p.at) : null;
+    const when = d ? `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}` : "";
+    return `
+      <div class="card resume-card">
+        <b>⏸ 途中のテストがあります</b>
+        <p><b>${esc(titleOf(p))}</b><br>
+          ${p.i} / ${p.items.length} 問まで解答（正解 ${correct}）・${STYLE_LABEL[p.style]}${when ? `・${when} にやめました` : ""}</p>
+        <button class="btn block" id="resumeBtn">▶ 途中から続ける（${p.i + 1}問目から）</button>
+        <p class="muted resume-note">別のテストを解きはじめると、この続きは新しいテストに置きかわります。</p>
+        <button class="link-btn" id="dropPaused">この続きを消す</button>
+      </div>`;
   }
 
   // ===== 毎週の英単語テスト =====
@@ -760,11 +862,12 @@
     renderQuestion();
   }
 
-  function sessionTitle() {
-    if (session.kind === "review") return `今日の復習（${DIR_LABEL[session.dir]}）`;
-    if (session.kind === "practice") return "間違えた問題の練習";
-    if (session.kind === "weekly") return `${session.unit.week.label}の英単語テスト`;
-    const u = session.unit;
+  function sessionTitle() { return titleOf(session); }
+  function titleOf(s) {
+    if (s.kind === "review") return `今日の復習（${DIR_LABEL[s.dir]}）`;
+    if (s.kind === "practice") return "間違えた問題の練習";
+    if (s.kind === "weekly") return `${s.unit.week.label}の英単語テスト`;
+    const u = s.unit;
     return u.test ? `Vocabulary Test No.${u.test.no}` : `${u.section.title} ${u.label}`;
   }
 
@@ -810,9 +913,12 @@
         ${en2ja || choice || s.kind === "weekly" ? "" : `<button class="link-btn" id="hintBtn">ヒント</button>`}
       </div>
       <div id="hint">${s.kind === "weekly" && !en2ja && !choice ? hintHtml(w) : ""}</div>
-      <div id="feedback"></div>`;
+      <div id="feedback"></div>
+      ${s.kind !== "practice" ? `<div class="pause-wrap"><button class="btn plain small" id="pauseBtn">⏸ 途中でやめる（あとで続きから）</button></div>` : ""}`;
 
     $app.querySelector("#dontKnow").onclick = () => answer("");
+    const pb = $app.querySelector("#pauseBtn");
+    if (pb) pb.onclick = () => pauseSession();
     if (choice) {
       $app.querySelectorAll("[data-choice]").forEach((b) => b.onclick = () => answerChoice(+b.dataset.choice));
       return;
@@ -917,16 +1023,28 @@
     box.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  function commitAndNext() {
+  // いまの答えを記録して次の問題へ進める（画面は変えない）
+  function commitAnswer() {
     const s = session;
     const { w, dir } = s.items[s.i];
     const { ok, typed, lucky } = s.answer;
     const after = nextProgress(w.id, ok, s.kind, dir);
     if (s.kind !== "practice") setProg(dir, w.id, after);
     s.results.push({ w, dir, ok, typed, after, lucky: !!lucky });
+    s.answer = null;
     s.i++;
-    if (s.i < s.items.length) { renderQuestion(); window.scrollTo(0, 0); }
-    else renderResult();
+  }
+  function commitAndNext() {
+    const s = session;
+    commitAnswer();
+    if (s.i < s.items.length) {
+      // 1問答えるごとに続きを保存（ブラウザを閉じても続きから再開できる）。新しいテストを解きはじめると古い続きは置きかわる
+      savePaused();
+      renderQuestion(); window.scrollTo(0, 0);
+    } else {
+      if (s.kind !== "practice") clearPaused();
+      renderResult();
+    }
   }
 
   // ===== 画面: 結果 =====
@@ -1002,6 +1120,7 @@
         <p class="muted">「毎週の英単語テスト」は、塾の学習記録シートの予定週に合わせて、その週の Vocabulary Test の範囲から出題します（前半は英語 → 意味、後半は意味 → 英語）。結果は単元で解いたときと同じように記録され、間違えた単語は翌日の復習に出ます。週の範囲は 2026年12月14日時点のシートの内容です。</p>
         <p class="muted">日本語で答える問題は、言い方が違って不正解になったときに「合っていたので正解にする」を押せます。</p>
         <p class="muted">ホームの「4択で答える」を選ぶと、入力のかわりに4つの選択肢から答えを選べます（パソコンでは 1〜4 キーでも選べます）。記録は入力で答えたときと同じです。当てずっぽうで正解したときは「🎲 まぐれだった」を押すと、不正解と同じように記録され、翌日の復習に出ます。</p>
+        <p class="muted">テストの途中で「⏸ 途中でやめる」を押すと、ホームに「途中から続ける」ボタンが出て、次に解く問題から再開できます（答えた分はその場で記録されています）。左上の ‹ で戻ったときやブラウザを閉じたときも、1問以上答えていれば続きが残ります。続きはこのブラウザの中だけに保存され、残るのは1つだけです。</p>
       </div>
 
       <div class="card help">
@@ -1046,9 +1165,12 @@
   }
 
   // ===== ナビゲーション =====
-  // 途中でやめても、答えた分はすでに記録されている
-  $back.onclick = () => renderHome();
-  document.getElementById("menuBtn").onclick = () => renderSettings();
+  // 途中でやめても、答えた分はすでに記録されている。出題中に戻ったときは続きも保存する
+  $back.onclick = () => {
+    if (inQuestion()) pauseSession();
+    else renderHome();
+  };
+  document.getElementById("menuBtn").onclick = () => { if (inQuestion()) pauseSession(renderSettings); else renderSettings(); };
 
   if (!WORDS.length) {
     $app.innerHTML = `<div class="card">単語データがありません。data/words.js を確認してください。</div>`;
